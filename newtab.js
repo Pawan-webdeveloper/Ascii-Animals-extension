@@ -486,6 +486,8 @@ const DEFAULTS = {
   name: "",
   clock24: false,
   shortcuts: true,
+  speedDial: false,
+  speedDialPos: "below",
   density: 1,
   speed: 1,
   size: 1,
@@ -504,19 +506,26 @@ let settings = structuredClone(DEFAULTS);
 
 const hasChromeStorage = typeof chrome !== "undefined" && chrome.storage && chrome.storage.sync;
 
-async function loadSettings() {
-  let saved = null;
+async function readStore(key) {
   try {
-    if (hasChromeStorage) {
-      const res = await chrome.storage.sync.get(STORAGE_KEY);
-      saved = res[STORAGE_KEY] || null;
-    } else {
-      saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    }
+    if (hasChromeStorage) return (await chrome.storage.sync.get(key))[key] || null;
+    return JSON.parse(localStorage.getItem(key) || "null");
   } catch {
-    saved = null;
+    return null;
   }
-  settings = sanitizeSettings(saved);
+}
+
+function writeStore(key, value) {
+  try {
+    if (hasChromeStorage) chrome.storage.sync.set({ [key]: value });
+    else localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage is best effort */
+  }
+}
+
+async function loadSettings() {
+  settings = sanitizeSettings(await readStore(STORAGE_KEY));
 }
 
 // Stored settings can come from older versions, another device or a corrupted
@@ -536,6 +545,7 @@ function sanitizeSettings(raw) {
     else if (typeof def === "string") s[key] = typeof v === "string" ? v : def;
   }
   s.name = s.name.slice(0, 40);
+  if (!SPEED_DIAL_POSITIONS.some(([id]) => id === s.speedDialPos)) s.speedDialPos = DEFAULTS.speedDialPos;
   if (!ANIMAL_BY_ID[s.animal]) s.animal = DEFAULTS.animal;
 
   const tune = raw.tune && typeof raw.tune === "object" ? raw.tune : {};
@@ -552,14 +562,7 @@ function sanitizeSettings(raw) {
 let saveTimer = 0;
 function saveSettings() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      if (hasChromeStorage) chrome.storage.sync.set({ [STORAGE_KEY]: settings });
-      else localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-    } catch {
-      /* storage is best effort */
-    }
-  }, 250);
+  saveTimer = setTimeout(() => writeStore(STORAGE_KEY, settings), 250);
 }
 
 /* =========================================================================
@@ -1220,6 +1223,12 @@ const FILE_LIKE_TLDS = new Set([
   "ppt", "pptx", "png", "jpg", "jpeg", "gif", "svg", "webp", "mp3", "mp4", "mov", "wav", "zip", "tar", "gz",
 ]);
 
+function toUrl(text) {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return text;
+  const local = /^(localhost|127\.|\d{1,3}(\.\d{1,3}){3})/i.test(text);
+  return `${local ? "http" : "https"}://${text}`;
+}
+
 function setupComposer() {
   const form = $("composer");
   const input = $("query");
@@ -1232,8 +1241,7 @@ function setupComposer() {
     const text = input.value.trim();
     if (!text) return;
     if (looksLikeUrl(text)) {
-      const local = /^(localhost|127\.|\d{1,3}(\.\d{1,3}){3})/i.test(text);
-      window.location.href = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `${local ? "http" : "https"}://${text}`;
+      window.location.href = toUrl(text);
     } else if (typeof chrome !== "undefined" && chrome.search && chrome.search.query) {
       chrome.search.query({ text, disposition: "CURRENT_TAB" });
     } else {
@@ -1264,31 +1272,424 @@ function shortTitle(site) {
   return title;
 }
 
+const TOP_SITES_MAX = 10;
+const SHORTCUT_GAP = 6; // keep in step with .shortcuts-track in the CSS
+const HIDDEN_TOP_SITES_KEY = "asciiNewtab.hiddenTopSites.v1";
+const HIDDEN_TOP_SITES_MAX = 30; // keeps the synced item far below chrome.storage.sync's 8 KB limit
+let hiddenTopSites = [];
+let topSites = [];
+const shortcutScroll = { offset: 0, loop: 0, v: 0, raf: 0 };
+
+function shortcutEl(site) {
+  const a = document.createElement("a");
+  a.className = "shortcut";
+  a.href = site.url;
+  a.dataset.url = site.url; // as the browser reported it; a.href may be normalised
+  a.title = site.title || site.url;
+  a.draggable = false;
+  const icon = faviconUrl(site.url);
+  if (icon) {
+    const img = document.createElement("img");
+    img.src = icon;
+    img.alt = "";
+    img.draggable = false;
+    a.append(img);
+  }
+  const span = document.createElement("span");
+  span.textContent = shortTitle(site);
+  a.append(span);
+  return a;
+}
+
+async function loadHiddenTopSites() {
+  const saved = await readStore(HIDDEN_TOP_SITES_KEY);
+  hiddenTopSites = Array.isArray(saved) ? saved.filter((u) => typeof u === "string").slice(0, HIDDEN_TOP_SITES_MAX) : [];
+}
+
+function hideTopSite(url) {
+  if (url.length > 150 || hiddenTopSites.includes(url)) return;
+  hiddenTopSites = [...hiddenTopSites, url].slice(-HIDDEN_TOP_SITES_MAX);
+  writeStore(HIDDEN_TOP_SITES_KEY, hiddenTopSites);
+  renderShortcuts();
+}
+
 function renderShortcuts() {
   const nav = $("shortcuts");
   nav.hidden = !settings.shortcuts;
   if (!settings.shortcuts) return;
   if (typeof chrome === "undefined" || !chrome.topSites) return;
   chrome.topSites.get((sites) => {
-    nav.replaceChildren();
-    for (const site of (sites || []).slice(0, 6)) {
-      const a = document.createElement("a");
-      a.className = "shortcut";
-      a.href = site.url;
-      a.title = site.title || site.url;
-      const icon = faviconUrl(site.url);
-      if (icon) {
-        const img = document.createElement("img");
-        img.src = icon;
-        img.alt = "";
-        a.append(img);
-      }
-      const span = document.createElement("span");
-      span.textContent = shortTitle(site);
-      a.append(span);
-      nav.append(a);
+    // the browser can't un-list a top site, so removed ones are filtered out here
+    topSites = (sites || []).filter((site) => !hiddenTopSites.includes(site.url)).slice(0, TOP_SITES_MAX);
+    layoutShortcuts();
+  });
+}
+
+// Lays the pills out in a track. When they don't fit, the set is repeated once so
+// the row can be dragged round forever (the offset wraps at one set's width).
+function layoutShortcuts() {
+  const nav = $("shortcuts");
+  if (nav.hidden) return;
+  stopShortcutInertia();
+  const track = document.createElement("div");
+  track.className = "shortcuts-track";
+  track.append(...topSites.map(shortcutEl));
+  nav.replaceChildren(track);
+  const s = shortcutScroll;
+  s.loop = 0;
+  if (track.offsetWidth > nav.clientWidth) {
+    s.loop = track.offsetWidth + SHORTCUT_GAP;
+    for (const el of [...track.children]) {
+      const copy = el.cloneNode(true);
+      copy.tabIndex = -1;
+      copy.setAttribute("aria-hidden", "true");
+      track.append(copy);
+    }
+  }
+  nav.classList.toggle("scrolls", s.loop > 0);
+  setShortcutOffset(s.offset);
+}
+
+function setShortcutOffset(offset) {
+  const s = shortcutScroll;
+  s.offset = s.loop ? ((offset % s.loop) + s.loop) % s.loop : 0;
+  const track = $("shortcuts").firstElementChild;
+  if (track) track.style.transform = `translateX(${-s.offset}px)`;
+}
+
+function stopShortcutInertia() {
+  cancelAnimationFrame(shortcutScroll.raf);
+  shortcutScroll.raf = 0;
+}
+
+// Drag the row sideways; let go while moving and it keeps spinning, slowing like a wheel.
+function setupShortcutScroll() {
+  const nav = $("shortcuts");
+  const s = shortcutScroll;
+  const FRICTION_MS = 320; // time constant of the slow-down
+  const THROW = 0.75; // scales the release speed
+  let drag = null;
+  let last = { x: 0, t: 0 };
+  let swallowClick = false;
+
+  const coast = (prev) => (now) => {
+    const dt = Math.min(now - prev, 50);
+    setShortcutOffset(s.offset + s.v * dt);
+    s.v *= Math.exp(-dt / FRICTION_MS);
+    s.raf = Math.abs(s.v) > 0.02 ? requestAnimationFrame(coast(now)) : 0;
+  };
+
+  nav.addEventListener("contextmenu", (ev) => {
+    const pill = ev.target.closest(".shortcut");
+    if (pill) showMenu(ev, { remove: () => hideTopSite(pill.dataset.url) });
+  });
+
+  nav.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0 || !s.loop) return;
+    stopShortcutInertia();
+    drag = { x: ev.clientX, offset: s.offset, moved: false };
+    last = { x: ev.clientX, t: performance.now() };
+    s.v = 0;
+  });
+
+  nav.addEventListener("pointermove", (ev) => {
+    if (!drag) return;
+    const dx = ev.clientX - drag.x;
+    if (!drag.moved) {
+      if (Math.abs(dx) < 4) return;
+      drag.moved = true;
+      nav.setPointerCapture(ev.pointerId);
+      nav.classList.add("dragging");
+    }
+    setShortcutOffset(drag.offset - dx);
+    const now = performance.now();
+    if (now > last.t) s.v = s.v * 0.6 + ((last.x - ev.clientX) / (now - last.t)) * 0.4;
+    last = { x: ev.clientX, t: now };
+  });
+
+  const release = () => {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    nav.classList.remove("dragging");
+    if (!moved) return;
+    swallowClick = true;
+    setTimeout(() => (swallowClick = false), 0);
+    // paused before letting go, or reduced motion: no coasting
+    if (performance.now() - last.t > 100 || reducedMotion.matches) s.v = 0;
+    else {
+      s.v *= THROW;
+      s.raf = requestAnimationFrame((t) => coast(t)(t));
+    }
+  };
+  nav.addEventListener("pointerup", release);
+  nav.addEventListener("pointercancel", release);
+
+  // a drag must not count as a click on the pill underneath
+  nav.addEventListener(
+    "click",
+    (ev) => {
+      if (!swallowClick) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+    },
+    true,
+  );
+
+  nav.addEventListener(
+    "wheel",
+    (ev) => {
+      if (!s.loop) return;
+      ev.preventDefault();
+      stopShortcutInertia();
+      setShortcutOffset(s.offset + (Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY));
+    },
+    { passive: false },
+  );
+}
+
+// The one right-click menu, shared by the speed dial and the top sites.
+// handlers: { edit?, remove } - the Edit item is hidden when there is no edit handler.
+let menuHandlers = {};
+function showMenu(ev, handlers) {
+  const menu = $("dialMenu");
+  ev.preventDefault();
+  menuHandlers = handlers;
+  menu.querySelector("[data-action=edit]").hidden = !handlers.edit;
+  menu.hidden = false;
+  menu.style.left = `${Math.min(ev.clientX, innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(ev.clientY, innerHeight - menu.offsetHeight - 8)}px`;
+  menu.querySelector("button:not([hidden])").focus();
+}
+
+function setupMenu() {
+  const menu = $("dialMenu");
+  const closeMenu = () => (menu.hidden = true);
+  menu.addEventListener("click", (ev) => {
+    const action = ev.target.closest("[data-action]")?.dataset.action;
+    closeMenu();
+    if (action) menuHandlers[action]?.();
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    if (!menu.hidden && !ev.target.closest("#dialMenu")) closeMenu();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closeMenu();
+  });
+  window.addEventListener("blur", closeMenu);
+}
+
+/* =========================================================================
+   Speed dial: sites the user adds by hand (kept apart from the Tweaks settings,
+   so turning the feature off, or Reset, never deletes them)
+   ========================================================================= */
+
+const SPEED_DIAL_KEY = "asciiNewtab.speedDial.v1";
+const SPEED_DIAL_MAX = 12; // chrome.storage.sync allows 8 KB per item
+const SPEED_DIAL_POSITIONS = [
+  ["below", "Below search bar"],
+  ["left", "Left edge"],
+  ["right", "Right edge"],
+  ["bottom", "Bottom"],
+  ["split", "Split left and right"],
+];
+let speedDial = [];
+let dialEditing = -1; // index being edited, or -1 when adding
+
+// Returns a clean { name, url } or null; the only place a speed dial entry is validated.
+function cleanSite(raw) {
+  if (!raw || typeof raw.url !== "string") return null;
+  let u;
+  try {
+    u = new URL(toUrl(raw.url.trim()));
+  } catch {
+    return null;
+  }
+  if ((u.protocol !== "http:" && u.protocol !== "https:") || u.href.length > 300) return null;
+  const name = (typeof raw.name === "string" ? raw.name.trim() : "").slice(0, 24);
+  return { name: name || u.hostname.replace(/^www\./, ""), url: u.href };
+}
+
+async function loadSpeedDial() {
+  const saved = await readStore(SPEED_DIAL_KEY);
+  speedDial = (Array.isArray(saved) ? saved : []).map(cleanSite).filter(Boolean).slice(0, SPEED_DIAL_MAX);
+}
+
+function saveSpeedDial() {
+  writeStore(SPEED_DIAL_KEY, speedDial);
+}
+
+const SVG_PLUS = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>';
+
+// In split view the next site lands on the left edge while the halves are even, else on the right.
+function addSide() {
+  return settings.speedDialPos === "split" && speedDial.length % 2 === 0 ? 0 : 1;
+}
+
+function dialTile(site, index) {
+  const tile = document.createElement("div");
+  tile.className = "dial";
+  tile.draggable = true;
+  tile.dataset.index = index;
+
+  const a = document.createElement("a");
+  a.className = "dial-link";
+  a.href = site.url;
+  a.title = site.url;
+  a.draggable = false;
+  const icon = document.createElement("span");
+  icon.className = "dial-icon";
+  const showLetter = () => (icon.textContent = (site.name[0] || "?").toUpperCase());
+  const src = faviconUrl(site.url);
+  if (src) {
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = "";
+    img.draggable = false;
+    img.addEventListener("error", () => {
+      img.remove();
+      showLetter();
+    });
+    icon.append(img);
+  } else {
+    showLetter();
+  }
+  const name = document.createElement("span");
+  name.className = "dial-name";
+  name.textContent = site.name;
+  a.append(icon, name);
+
+  tile.append(a);
+  return tile;
+}
+
+function renderSpeedDial() {
+  const nav = $("speedDial");
+  nav.hidden = !settings.speedDial;
+  if (!settings.speedDial) return;
+  nav.dataset.pos = settings.speedDialPos;
+  const tiles = speedDial.map(dialTile);
+  // "split" puts half the sites on each edge; every other position is one group
+  const split = settings.speedDialPos === "split";
+  const cut = split ? Math.ceil(tiles.length / 2) : tiles.length;
+  const sides = [tiles.slice(0, cut), tiles.slice(cut)];
+  if (speedDial.length < SPEED_DIAL_MAX) {
+    const add = document.createElement("div");
+    add.className = "dial";
+    add.innerHTML = `<button type="button" class="dial-link" data-action="add"><span class="dial-icon">${SVG_PLUS}</span><span class="dial-name">Add site</span></button>`;
+    sides[addSide()].push(add); // the "+" sits on the edge where the next site will land
+  }
+  const groups = sides.filter((g) => g.length).map((g) => {
+    const el = document.createElement("div");
+    el.className = "dial-group";
+    el.append(...g);
+    return el;
+  });
+  nav.replaceChildren(...groups);
+}
+
+function setupSpeedDial() {
+  const nav = $("speedDial");
+  const dialog = $("dialDialog");
+  const form = $("dialForm");
+  const nameInput = $("dialName");
+  const urlInput = $("dialUrl");
+
+  function openDialog(index) {
+    dialEditing = index;
+    $("dialTitle").textContent = index < 0 ? "Add site" : "Edit site";
+    nameInput.value = index < 0 ? "" : speedDial[index].name;
+    urlInput.value = index < 0 ? "" : speedDial[index].url;
+    urlInput.setCustomValidity("");
+    dialog.showModal();
+    (index < 0 ? urlInput : nameInput).select();
+  }
+
+  nav.addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-action=add]")) openDialog(-1);
+  });
+
+  // right-click a tile for Edit / Remove
+  nav.addEventListener("contextmenu", (ev) => {
+    const tile = ev.target.closest(".dial[draggable]");
+    if (!tile) return;
+    const index = Number(tile.dataset.index);
+    showMenu(ev, {
+      edit: () => openDialog(index),
+      remove: () => {
+        speedDial.splice(index, 1);
+        saveSpeedDial();
+        renderSpeedDial();
+      },
+    });
+  });
+
+  urlInput.addEventListener("input", () => urlInput.setCustomValidity(""));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const site = cleanSite({ name: nameInput.value, url: urlInput.value });
+    if (!site) {
+      urlInput.setCustomValidity("Enter a valid web address");
+      urlInput.reportValidity();
+      return;
+    }
+    if (dialEditing < 0) speedDial.splice(addSide() === 0 ? speedDial.length / 2 : speedDial.length, 0, site);
+    else speedDial[dialEditing] = site;
+    saveSpeedDial();
+    renderSpeedDial();
+    dialog.close();
+  });
+  $("dialCancel").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (ev) => {
+    if (ev.target === dialog) dialog.close(); // click on the backdrop
+  });
+
+  // drag a tile onto another to move it to that spot
+  let dragFrom = -1;
+  const clearOver = () => nav.querySelectorAll(".over, .dragging").forEach((el) => el.classList.remove("over", "dragging"));
+  nav.addEventListener("dragstart", (ev) => {
+    const tile = ev.target.closest(".dial");
+    if (!tile) return;
+    dragFrom = Number(tile.dataset.index);
+    ev.dataTransfer.effectAllowed = "move";
+    tile.classList.add("dragging");
+  });
+  // Drops land on the nearest tile, so the gaps and the space around the tiles work too.
+  const nearestTile = (x, y) => {
+    let best = null;
+    let bestDist = 140; // px; farther than this from every tile is not a drop
+    for (const tile of nav.querySelectorAll(".dial[draggable]")) {
+      const r = tile.getBoundingClientRect();
+      const d = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2));
+      if (d < bestDist) [best, bestDist] = [tile, d];
+    }
+    return best;
+  };
+  document.addEventListener("dragover", (ev) => {
+    if (dragFrom < 0) return;
+    const tile = nearestTile(ev.clientX, ev.clientY);
+    nav.querySelectorAll(".over").forEach((el) => el.classList.remove("over"));
+    if (!tile) return;
+    ev.preventDefault();
+    tile.classList.add("over");
+  });
+  document.addEventListener("drop", (ev) => {
+    if (dragFrom < 0) return;
+    const tile = nearestTile(ev.clientX, ev.clientY);
+    if (!tile) return;
+    ev.preventDefault();
+    const to = Number(tile.dataset.index);
+    if (to !== dragFrom) {
+      speedDial.splice(to, 0, speedDial.splice(dragFrom, 1)[0]);
+      saveSpeedDial();
+      renderSpeedDial();
     }
   });
+  nav.addEventListener("dragend", () => {
+    dragFrom = -1;
+    clearOver();
+  });
+  return dialog;
 }
 
 /* =========================================================================
@@ -1364,6 +1765,8 @@ const CONTROLS = [
   { key: "name", label: "Your name", type: "text", placeholder: "Shown in the greeting" },
   { key: "clock24", label: "24-hour clock", type: "switch" },
   { key: "shortcuts", label: "Show top sites", type: "switch" },
+  { key: "speedDial", label: "Show speed dial", type: "switch" },
+  { key: "speedDialPos", label: "Speed dial position", type: "select", options: SPEED_DIAL_POSITIONS },
   { section: "New tab" },
   { key: "random", label: "Random animal each new tab", type: "switch" },
   { section: "Interaction" },
@@ -1403,6 +1806,8 @@ function onSettingChanged(key) {
   }
   if (key === "name" || key === "clock24") updateClock();
   if (key === "shortcuts") renderShortcuts();
+  if (key === "speedDial" || key === "speedDialPos") renderSpeedDial();
+  if (key === "speedDial") paintSpeedDialPosRow();
 }
 
 function buildTweaks() {
@@ -1451,6 +1856,13 @@ function buildTweaks() {
       });
       row.append(b);
       controlEls[c.key] = { c, input: b };
+    } else if (c.type === "select") {
+      const sel = document.createElement("select");
+      sel.id = id;
+      for (const [value, text] of c.options) sel.append(new Option(text, value));
+      sel.addEventListener("change", () => setValue(c, sel.value));
+      row.append(sel);
+      controlEls[c.key] = { c, input: sel };
     } else {
       const input = document.createElement("input");
       input.type = "text";
@@ -1473,6 +1885,11 @@ function buildTweaks() {
     if (open) syncTweaks();
   };
   toggle.addEventListener("click", () => setOpen(panel.hidden));
+  // a click anywhere outside the panel closes it
+  document.addEventListener("pointerdown", (ev) => {
+    if (panel.hidden || $("dialDialog").open || ev.target.closest(".tweaks, .tweaks-toggle")) return;
+    setOpen(false);
+  });
   $("tweaksClose").addEventListener("click", (ev) => {
     setOpen(false);
     // return focus only for keyboard users, so mouse users don't get a stray focus ring
@@ -1486,10 +1903,11 @@ function buildTweaks() {
     syncPopulation();
     updateClock();
     renderShortcuts();
+    renderSpeedDial();
     syncTweaks();
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && !panel.hidden) setOpen(false);
+    if (ev.key === "Escape" && !panel.hidden && !$("dialDialog").open) setOpen(false);
   });
 }
 
@@ -1505,7 +1923,14 @@ function paintSwitch(c) {
   controlEls[c.key].input.setAttribute("aria-checked", String(!!getValue(c)));
 }
 
+// the position dropdown only makes sense while the speed dial is on
+function paintSpeedDialPosRow() {
+  const el = controlEls.speedDialPos;
+  if (el) el.input.closest(".control").hidden = !settings.speedDial;
+}
+
 function syncTweaks() {
+  paintSpeedDialPosRow();
   for (const key in controlEls) {
     const { c, input } = controlEls[key];
     if (c.type === "range") paintRange(c);
@@ -1560,7 +1985,7 @@ function isTyping(el) {
 }
 
 async function boot() {
-  await loadSettings();
+  await Promise.all([loadSettings(), loadSpeedDial(), loadHiddenTopSites()]);
   try {
     await Promise.all([document.fonts.load('600 12px "Geist Mono"'), document.fonts.load('450 16px "Geist"')]);
   } catch {
@@ -1577,6 +2002,10 @@ async function boot() {
   syncPicker(false);
   setupComposer();
   renderShortcuts();
+  setupMenu();
+  setupShortcutScroll();
+  setupSpeedDial();
+  renderSpeedDial();
   updateClock();
   let clockTimer = setInterval(updateClock, 1000);
   showHint();
@@ -1595,6 +2024,7 @@ async function boot() {
   window.addEventListener("resize", () => {
     resize();
     syncPopulation();
+    layoutShortcuts();
   });
 
   // taps on empty space feed or startle the animals
@@ -1630,7 +2060,21 @@ async function boot() {
   if (hasChromeStorage) {
     // keep multiple open new tabs in step
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== "sync" || !changes[STORAGE_KEY]) return;
+      if (area !== "sync") return;
+      if (changes[SPEED_DIAL_KEY]) {
+        const saved = changes[SPEED_DIAL_KEY].newValue;
+        const next = (Array.isArray(saved) ? saved : []).map(cleanSite).filter(Boolean).slice(0, SPEED_DIAL_MAX);
+        if (JSON.stringify(next) !== JSON.stringify(speedDial)) {
+          speedDial = next;
+          renderSpeedDial();
+        }
+      }
+      if (changes[HIDDEN_TOP_SITES_KEY]) {
+        const saved = changes[HIDDEN_TOP_SITES_KEY].newValue;
+        hiddenTopSites = Array.isArray(saved) ? saved.filter((u) => typeof u === "string").slice(0, HIDDEN_TOP_SITES_MAX) : [];
+        renderShortcuts();
+      }
+      if (!changes[STORAGE_KEY]) return;
       const next = changes[STORAGE_KEY].newValue;
       if (!next || JSON.stringify(next) === JSON.stringify(settings)) return;
       const prevAnimal = settings.animal;
@@ -1642,6 +2086,7 @@ async function boot() {
       syncPicker();
       updateClock();
       renderShortcuts();
+      renderSpeedDial();
     });
   }
 

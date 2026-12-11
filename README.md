@@ -40,6 +40,7 @@ Pixel and ASCII animals drift behind a frosted-glass search bar. Feed the koi, s
 - 🖱️ **Interactive** — click empty space to feed the koi or startle the others. Some animals shy away from your cursor.
 - 🔍 **Glass search bar** — search with your default search engine or type a web address and press Enter.
 - ⭐ **Top sites** — your most visited sites appear as shortcuts under the search bar.
+- 🔖 **Speed dial** *(optional)* — pin your own sites with a name and link; right-click to edit or remove, drag to reorder.
 - 👋 **Greeting and clock** — a time-of-day greeting with your name, plus date and time (12 h or 24 h).
 - 🎛️ **Tweaks panel** — adjust speed, density, direction, size, cell size, ASCII trails, foreground blur and more.
 - 🎲 **Random animal mode** — a different animal on every new tab, never the same one twice in a row.
@@ -128,7 +129,7 @@ You can also use the arrow keys, `Home` and `End` while the animal bar has focus
 | `1` – `7` | Switch animal |
 | `/` | Focus the search box |
 | `Enter` | Search / open the typed address |
-| `Esc` | Close the Tweaks panel |
+| `Esc` | Close the Tweaks panel (clicking outside it also closes it) |
 | `←` `→` `Home` `End` | Move between animals in the picker |
 
 ## Tweaks (settings)
@@ -139,7 +140,9 @@ Click **Tweaks** in the top-right corner to open the settings panel. Changes app
 | --- | --- | --- |
 | **You** | Your name | Adds your name to the greeting ("Good morning, Sam"). |
 | | 24-hour clock | Switches the clock between `1:40 PM` and `13:40`. |
-| | Show top sites | Shows or hides your most visited sites under the search bar. |
+| | Show top sites | Shows or hides your most visited sites under the search bar (up to 10; drag the row to spin through them, right-click one to remove it). |
+| | Show speed dial | Off by default. Shows tiles for sites you add yourself under the search bar. Click **+** to add one (a name and a link), right-click a tile to edit or remove it, and drag tiles to reorder. Turning it off hides the tiles but keeps them, and **Reset** never deletes them. |
+| | Speed dial position | Where the tiles go: below the search bar, on the left or right edge, in one row along the bottom, or split half and half between the two edges. |
 | **New tab** | Random animal each new tab | Picks a different animal on every new tab, never the same twice in a row. Turn it off to go back to your own pick. |
 | **Interaction** | Tap reach | How far a click reaches (and how far koi notice food). |
 | | Startle strength | How strongly animals react to clicks. |
@@ -161,7 +164,7 @@ The extension asks for as little as possible:
 | Permission | Why it's needed |
 | --- | --- |
 | `chrome_url_overrides.newtab` | Replaces the new tab page with this one. |
-| `storage` | Saves your Tweaks settings and syncs them across your devices. |
+| `storage` | Saves your Tweaks settings and speed dial sites, and syncs them across your devices. |
 | `search` | Sends searches to **your** default search engine instead of a hard-coded one. |
 | `topSites` | Shows your most visited sites as shortcuts. |
 | `favicon` | Shows the little icons next to those shortcuts. |
