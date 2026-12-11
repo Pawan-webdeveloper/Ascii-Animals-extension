@@ -487,6 +487,7 @@ const DEFAULTS = {
   clock24: false,
   shortcuts: true,
   speedDial: false,
+  speedDialPos: "below",
   density: 1,
   speed: 1,
   size: 1,
@@ -544,6 +545,7 @@ function sanitizeSettings(raw) {
     else if (typeof def === "string") s[key] = typeof v === "string" ? v : def;
   }
   s.name = s.name.slice(0, 40);
+  if (!SPEED_DIAL_POSITIONS.some(([id]) => id === s.speedDialPos)) s.speedDialPos = DEFAULTS.speedDialPos;
   if (!ANIMAL_BY_ID[s.animal]) s.animal = DEFAULTS.animal;
 
   const tune = raw.tune && typeof raw.tune === "object" ? raw.tune : {};
@@ -1304,6 +1306,13 @@ function renderShortcuts() {
 
 const SPEED_DIAL_KEY = "asciiNewtab.speedDial.v1";
 const SPEED_DIAL_MAX = 12; // chrome.storage.sync allows 8 KB per item
+const SPEED_DIAL_POSITIONS = [
+  ["below", "Below search bar"],
+  ["left", "Left edge"],
+  ["right", "Right edge"],
+  ["bottom", "Bottom"],
+  ["split", "Split left and right"],
+];
 let speedDial = [];
 let dialEditing = -1; // index being edited, or -1 when adding
 
@@ -1330,9 +1339,12 @@ function saveSpeedDial() {
   writeStore(SPEED_DIAL_KEY, speedDial);
 }
 
-const SVG_EDIT = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" /></svg>';
-const SVG_CLOSE = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>';
 const SVG_PLUS = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>';
+
+// In split view the next site lands on the left edge while the halves are even, else on the right.
+function addSide() {
+  return settings.speedDialPos === "split" && speedDial.length % 2 === 0 ? 0 : 1;
+}
 
 function dialTile(site, index) {
   const tile = document.createElement("div");
@@ -1367,20 +1379,7 @@ function dialTile(site, index) {
   name.textContent = site.name;
   a.append(icon, name);
 
-  const edit = document.createElement("button");
-  edit.type = "button";
-  edit.className = "dial-btn edit";
-  edit.dataset.action = "edit";
-  edit.setAttribute("aria-label", `Edit ${site.name}`);
-  edit.innerHTML = SVG_EDIT;
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.className = "dial-btn remove";
-  remove.dataset.action = "remove";
-  remove.setAttribute("aria-label", `Remove ${site.name}`);
-  remove.innerHTML = SVG_CLOSE;
-
-  tile.append(a, edit, remove);
+  tile.append(a);
   return tile;
 }
 
@@ -1388,13 +1387,25 @@ function renderSpeedDial() {
   const nav = $("speedDial");
   nav.hidden = !settings.speedDial;
   if (!settings.speedDial) return;
-  nav.replaceChildren(...speedDial.map(dialTile));
+  nav.dataset.pos = settings.speedDialPos;
+  const tiles = speedDial.map(dialTile);
+  // "split" puts half the sites on each edge; every other position is one group
+  const split = settings.speedDialPos === "split";
+  const cut = split ? Math.ceil(tiles.length / 2) : tiles.length;
+  const sides = [tiles.slice(0, cut), tiles.slice(cut)];
   if (speedDial.length < SPEED_DIAL_MAX) {
     const add = document.createElement("div");
     add.className = "dial";
     add.innerHTML = `<button type="button" class="dial-link" data-action="add"><span class="dial-icon">${SVG_PLUS}</span><span class="dial-name">Add site</span></button>`;
-    nav.append(add);
+    sides[addSide()].push(add); // the "+" sits on the edge where the next site will land
   }
+  const groups = sides.filter((g) => g.length).map((g) => {
+    const el = document.createElement("div");
+    el.className = "dial-group";
+    el.append(...g);
+    return el;
+  });
+  nav.replaceChildren(...groups);
 }
 
 function setupSpeedDial() {
@@ -1415,18 +1426,40 @@ function setupSpeedDial() {
   }
 
   nav.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("[data-action]");
-    if (!btn) return;
-    const tile = btn.closest(".dial");
-    const index = Number(tile.dataset.index);
-    if (btn.dataset.action === "add") openDialog(-1);
-    else if (btn.dataset.action === "edit") openDialog(index);
-    else {
-      speedDial.splice(index, 1);
+    if (ev.target.closest("[data-action=add]")) openDialog(-1);
+  });
+
+  // right-click a tile for Edit / Remove
+  const menu = $("dialMenu");
+  let menuIndex = -1;
+  const closeMenu = () => (menu.hidden = true);
+  nav.addEventListener("contextmenu", (ev) => {
+    const tile = ev.target.closest(".dial[draggable]");
+    if (!tile) return;
+    ev.preventDefault();
+    menuIndex = Number(tile.dataset.index);
+    menu.hidden = false;
+    menu.style.left = `${Math.min(ev.clientX, innerWidth - menu.offsetWidth - 8)}px`;
+    menu.style.top = `${Math.min(ev.clientY, innerHeight - menu.offsetHeight - 8)}px`;
+    menu.querySelector("button").focus();
+  });
+  menu.addEventListener("click", (ev) => {
+    const action = ev.target.closest("[data-action]")?.dataset.action;
+    closeMenu();
+    if (action === "edit") openDialog(menuIndex);
+    else if (action === "remove") {
+      speedDial.splice(menuIndex, 1);
       saveSpeedDial();
       renderSpeedDial();
     }
   });
+  document.addEventListener("pointerdown", (ev) => {
+    if (!menu.hidden && !ev.target.closest("#dialMenu")) closeMenu();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closeMenu();
+  });
+  window.addEventListener("blur", closeMenu);
 
   urlInput.addEventListener("input", () => urlInput.setCustomValidity(""));
   form.addEventListener("submit", (ev) => {
@@ -1437,7 +1470,7 @@ function setupSpeedDial() {
       urlInput.reportValidity();
       return;
     }
-    if (dialEditing < 0) speedDial.push(site);
+    if (dialEditing < 0) speedDial.splice(addSide() === 0 ? speedDial.length / 2 : speedDial.length, 0, site);
     else speedDial[dialEditing] = site;
     saveSpeedDial();
     renderSpeedDial();
@@ -1458,16 +1491,29 @@ function setupSpeedDial() {
     ev.dataTransfer.effectAllowed = "move";
     tile.classList.add("dragging");
   });
-  nav.addEventListener("dragover", (ev) => {
-    const tile = ev.target.closest(".dial[draggable]");
-    if (dragFrom < 0 || !tile) return;
-    ev.preventDefault();
+  // Drops land on the nearest tile, so the gaps and the space around the tiles work too.
+  const nearestTile = (x, y) => {
+    let best = null;
+    let bestDist = 140; // px; farther than this from every tile is not a drop
+    for (const tile of nav.querySelectorAll(".dial[draggable]")) {
+      const r = tile.getBoundingClientRect();
+      const d = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2));
+      if (d < bestDist) [best, bestDist] = [tile, d];
+    }
+    return best;
+  };
+  document.addEventListener("dragover", (ev) => {
+    if (dragFrom < 0) return;
+    const tile = nearestTile(ev.clientX, ev.clientY);
     nav.querySelectorAll(".over").forEach((el) => el.classList.remove("over"));
+    if (!tile) return;
+    ev.preventDefault();
     tile.classList.add("over");
   });
-  nav.addEventListener("drop", (ev) => {
-    const tile = ev.target.closest(".dial[draggable]");
-    if (dragFrom < 0 || !tile) return;
+  document.addEventListener("drop", (ev) => {
+    if (dragFrom < 0) return;
+    const tile = nearestTile(ev.clientX, ev.clientY);
+    if (!tile) return;
     ev.preventDefault();
     const to = Number(tile.dataset.index);
     if (to !== dragFrom) {
@@ -1557,6 +1603,7 @@ const CONTROLS = [
   { key: "clock24", label: "24-hour clock", type: "switch" },
   { key: "shortcuts", label: "Show top sites", type: "switch" },
   { key: "speedDial", label: "Show speed dial", type: "switch" },
+  { key: "speedDialPos", label: "Speed dial position", type: "select", options: SPEED_DIAL_POSITIONS },
   { section: "New tab" },
   { key: "random", label: "Random animal each new tab", type: "switch" },
   { section: "Interaction" },
@@ -1596,7 +1643,7 @@ function onSettingChanged(key) {
   }
   if (key === "name" || key === "clock24") updateClock();
   if (key === "shortcuts") renderShortcuts();
-  if (key === "speedDial") renderSpeedDial();
+  if (key === "speedDial" || key === "speedDialPos") renderSpeedDial();
 }
 
 function buildTweaks() {
@@ -1645,6 +1692,13 @@ function buildTweaks() {
       });
       row.append(b);
       controlEls[c.key] = { c, input: b };
+    } else if (c.type === "select") {
+      const sel = document.createElement("select");
+      sel.id = id;
+      for (const [value, text] of c.options) sel.append(new Option(text, value));
+      sel.addEventListener("change", () => setValue(c, sel.value));
+      row.append(sel);
+      controlEls[c.key] = { c, input: sel };
     } else {
       const input = document.createElement("input");
       input.type = "text";
@@ -1667,6 +1721,11 @@ function buildTweaks() {
     if (open) syncTweaks();
   };
   toggle.addEventListener("click", () => setOpen(panel.hidden));
+  // a click anywhere outside the panel closes it
+  document.addEventListener("pointerdown", (ev) => {
+    if (panel.hidden || $("dialDialog").open || ev.target.closest(".tweaks, .tweaks-toggle")) return;
+    setOpen(false);
+  });
   $("tweaksClose").addEventListener("click", (ev) => {
     setOpen(false);
     // return focus only for keyboard users, so mouse users don't get a stray focus ring

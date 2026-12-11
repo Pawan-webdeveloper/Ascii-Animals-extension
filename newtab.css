@@ -294,6 +294,10 @@ button {
   mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
 }
 
+.shortcuts[hidden] {
+  display: none; /* .shortcuts sets display:flex, which would otherwise beat the hidden attribute */
+}
+
 .shortcut {
   flex: none;
   display: inline-flex;
@@ -381,8 +385,69 @@ button {
   display: none;
 }
 
+.dial-group {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 8px;
+}
+
+/* Every position except "below" turns the section into a full-screen overlay
+   that doesn't catch clicks, with the tile groups placed along its edges. */
+.speed-dial:not([data-pos="below"]) {
+  position: fixed;
+  inset: 0;
+  top: 0;
+  width: auto;
+  height: auto;
+  padding: 16px;
+  align-items: center;
+  justify-content: flex-start;
+  pointer-events: none;
+}
+
+.speed-dial:not([data-pos="below"]) .dial-group {
+  pointer-events: auto;
+}
+
+.speed-dial[data-pos="right"] {
+  justify-content: flex-end;
+}
+
+.speed-dial[data-pos="split"] {
+  justify-content: space-between;
+}
+
+.speed-dial[data-pos="left"] .dial-group,
+.speed-dial[data-pos="right"] .dial-group,
+.speed-dial[data-pos="split"] .dial-group {
+  flex-flow: column wrap;
+  max-height: calc(100vh - 32px);
+}
+
+/* on the right edge, extra columns stack inwards (to the left) instead of off-screen */
+.speed-dial[data-pos="right"] .dial-group,
+.speed-dial[data-pos="split"] .dial-group:last-child {
+  flex-flow: column wrap-reverse;
+}
+
+.speed-dial[data-pos="bottom"] {
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 18px;
+}
+
+.speed-dial[data-pos="bottom"] .dial-group {
+  flex-wrap: nowrap;
+  gap: 4px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
 .dial {
   position: relative;
+  flex: none;
   width: 84px;
 }
 
@@ -451,42 +516,38 @@ button {
   outline-offset: 1px;
 }
 
-.dial-btn {
-  position: absolute;
-  top: 0;
-  width: 20px;
-  height: 20px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  background: rgba(10, 12, 17, 0.85);
-  color: var(--muted);
-  opacity: 0;
-  transition: opacity 140ms ease;
+.dial-menu {
+  position: fixed;
+  z-index: 7;
+  min-width: 120px;
+  padding: 4px;
+  border-radius: 12px;
+  --glass-bg: rgba(14, 16, 23, 0.85);
+  --blur: 14px;
 }
 
-.dial-btn.remove {
-  right: 8px;
+.dial-menu[hidden] {
+  display: none;
 }
 
-.dial-btn.edit {
-  right: 31px;
+.dial-menu button {
+  display: block;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+  font-size: 12.5px;
+  color: rgba(238, 241, 247, 0.86);
 }
 
-.dial:hover .dial-btn,
-.dial:focus-within .dial-btn {
-  opacity: 1;
-}
-
-.dial-btn:hover {
+.dial-menu button:hover,
+.dial-menu button:focus-visible {
+  background: rgba(255, 255, 255, 0.09);
   color: var(--text);
-}
-
-.dial-btn:focus-visible {
-  outline: 2px solid rgba(120, 170, 255, 0.7);
-  outline-offset: 1px;
+  outline: 0;
 }
 
 .dial.dragging {
@@ -762,6 +823,75 @@ button {
   background: rgba(255, 255, 255, 0.04);
   outline: 0;
   font-size: 13px;
+}
+
+.control select {
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+  outline: 0;
+  font-size: 12.5px;
+  color-scheme: dark;
+}
+
+/* Chrome/Brave's customisable select: gives the dropdown list the glass look.
+   Browsers without it fall back to the native list. */
+.control select,
+.control select::picker(select) {
+  appearance: base-select;
+}
+
+.control select {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  line-height: 1;
+  padding: 0 8px 0 10px;
+}
+
+.control select::picker-icon {
+  margin-left: 6px;
+  color: var(--muted);
+}
+
+.control select::picker(select) {
+  margin-top: 4px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: rgba(14, 16, 23, 0.82);
+  backdrop-filter: blur(14px) saturate(1.35);
+  box-shadow: 0 10px 40px -12px rgba(0, 0, 0, 0.7);
+  color: var(--text);
+}
+
+.control select option {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: rgba(238, 241, 247, 0.86);
+}
+
+.control select option:hover,
+.control select option:focus-visible {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text);
+  outline: 0;
+}
+
+.control select option:checked {
+  color: var(--text);
+  background: rgba(50, 135, 255, 0.22);
+}
+
+.control select option::checkmark {
+  display: none;
+}
+
+.control select:focus {
+  border-color: rgba(120, 170, 255, 0.55);
 }
 
 .control input[type="text"]:focus {
