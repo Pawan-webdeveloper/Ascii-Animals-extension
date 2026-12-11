@@ -1272,31 +1272,211 @@ function shortTitle(site) {
   return title;
 }
 
+const TOP_SITES_MAX = 10;
+const SHORTCUT_GAP = 6; // keep in step with .shortcuts-track in the CSS
+const HIDDEN_TOP_SITES_KEY = "asciiNewtab.hiddenTopSites.v1";
+const HIDDEN_TOP_SITES_MAX = 30; // keeps the synced item far below chrome.storage.sync's 8 KB limit
+let hiddenTopSites = [];
+let topSites = [];
+const shortcutScroll = { offset: 0, loop: 0, v: 0, raf: 0 };
+
+function shortcutEl(site) {
+  const a = document.createElement("a");
+  a.className = "shortcut";
+  a.href = site.url;
+  a.dataset.url = site.url; // as the browser reported it; a.href may be normalised
+  a.title = site.title || site.url;
+  a.draggable = false;
+  const icon = faviconUrl(site.url);
+  if (icon) {
+    const img = document.createElement("img");
+    img.src = icon;
+    img.alt = "";
+    img.draggable = false;
+    a.append(img);
+  }
+  const span = document.createElement("span");
+  span.textContent = shortTitle(site);
+  a.append(span);
+  return a;
+}
+
+async function loadHiddenTopSites() {
+  const saved = await readStore(HIDDEN_TOP_SITES_KEY);
+  hiddenTopSites = Array.isArray(saved) ? saved.filter((u) => typeof u === "string").slice(0, HIDDEN_TOP_SITES_MAX) : [];
+}
+
+function hideTopSite(url) {
+  if (url.length > 150 || hiddenTopSites.includes(url)) return;
+  hiddenTopSites = [...hiddenTopSites, url].slice(-HIDDEN_TOP_SITES_MAX);
+  writeStore(HIDDEN_TOP_SITES_KEY, hiddenTopSites);
+  renderShortcuts();
+}
+
 function renderShortcuts() {
   const nav = $("shortcuts");
   nav.hidden = !settings.shortcuts;
   if (!settings.shortcuts) return;
   if (typeof chrome === "undefined" || !chrome.topSites) return;
   chrome.topSites.get((sites) => {
-    nav.replaceChildren();
-    for (const site of (sites || []).slice(0, 6)) {
-      const a = document.createElement("a");
-      a.className = "shortcut";
-      a.href = site.url;
-      a.title = site.title || site.url;
-      const icon = faviconUrl(site.url);
-      if (icon) {
-        const img = document.createElement("img");
-        img.src = icon;
-        img.alt = "";
-        a.append(img);
-      }
-      const span = document.createElement("span");
-      span.textContent = shortTitle(site);
-      a.append(span);
-      nav.append(a);
-    }
+    // the browser can't un-list a top site, so removed ones are filtered out here
+    topSites = (sites || []).filter((site) => !hiddenTopSites.includes(site.url)).slice(0, TOP_SITES_MAX);
+    layoutShortcuts();
   });
+}
+
+// Lays the pills out in a track. When they don't fit, the set is repeated once so
+// the row can be dragged round forever (the offset wraps at one set's width).
+function layoutShortcuts() {
+  const nav = $("shortcuts");
+  if (nav.hidden) return;
+  stopShortcutInertia();
+  const track = document.createElement("div");
+  track.className = "shortcuts-track";
+  track.append(...topSites.map(shortcutEl));
+  nav.replaceChildren(track);
+  const s = shortcutScroll;
+  s.loop = 0;
+  if (track.offsetWidth > nav.clientWidth) {
+    s.loop = track.offsetWidth + SHORTCUT_GAP;
+    for (const el of [...track.children]) {
+      const copy = el.cloneNode(true);
+      copy.tabIndex = -1;
+      copy.setAttribute("aria-hidden", "true");
+      track.append(copy);
+    }
+  }
+  nav.classList.toggle("scrolls", s.loop > 0);
+  setShortcutOffset(s.offset);
+}
+
+function setShortcutOffset(offset) {
+  const s = shortcutScroll;
+  s.offset = s.loop ? ((offset % s.loop) + s.loop) % s.loop : 0;
+  const track = $("shortcuts").firstElementChild;
+  if (track) track.style.transform = `translateX(${-s.offset}px)`;
+}
+
+function stopShortcutInertia() {
+  cancelAnimationFrame(shortcutScroll.raf);
+  shortcutScroll.raf = 0;
+}
+
+// Drag the row sideways; let go while moving and it keeps spinning, slowing like a wheel.
+function setupShortcutScroll() {
+  const nav = $("shortcuts");
+  const s = shortcutScroll;
+  const FRICTION_MS = 320; // time constant of the slow-down
+  const THROW = 0.75; // scales the release speed
+  let drag = null;
+  let last = { x: 0, t: 0 };
+  let swallowClick = false;
+
+  const coast = (prev) => (now) => {
+    const dt = Math.min(now - prev, 50);
+    setShortcutOffset(s.offset + s.v * dt);
+    s.v *= Math.exp(-dt / FRICTION_MS);
+    s.raf = Math.abs(s.v) > 0.02 ? requestAnimationFrame(coast(now)) : 0;
+  };
+
+  nav.addEventListener("contextmenu", (ev) => {
+    const pill = ev.target.closest(".shortcut");
+    if (pill) showMenu(ev, { remove: () => hideTopSite(pill.dataset.url) });
+  });
+
+  nav.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0 || !s.loop) return;
+    stopShortcutInertia();
+    drag = { x: ev.clientX, offset: s.offset, moved: false };
+    last = { x: ev.clientX, t: performance.now() };
+    s.v = 0;
+  });
+
+  nav.addEventListener("pointermove", (ev) => {
+    if (!drag) return;
+    const dx = ev.clientX - drag.x;
+    if (!drag.moved) {
+      if (Math.abs(dx) < 4) return;
+      drag.moved = true;
+      nav.setPointerCapture(ev.pointerId);
+      nav.classList.add("dragging");
+    }
+    setShortcutOffset(drag.offset - dx);
+    const now = performance.now();
+    if (now > last.t) s.v = s.v * 0.6 + ((last.x - ev.clientX) / (now - last.t)) * 0.4;
+    last = { x: ev.clientX, t: now };
+  });
+
+  const release = () => {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    nav.classList.remove("dragging");
+    if (!moved) return;
+    swallowClick = true;
+    setTimeout(() => (swallowClick = false), 0);
+    // paused before letting go, or reduced motion: no coasting
+    if (performance.now() - last.t > 100 || reducedMotion.matches) s.v = 0;
+    else {
+      s.v *= THROW;
+      s.raf = requestAnimationFrame((t) => coast(t)(t));
+    }
+  };
+  nav.addEventListener("pointerup", release);
+  nav.addEventListener("pointercancel", release);
+
+  // a drag must not count as a click on the pill underneath
+  nav.addEventListener(
+    "click",
+    (ev) => {
+      if (!swallowClick) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+    },
+    true,
+  );
+
+  nav.addEventListener(
+    "wheel",
+    (ev) => {
+      if (!s.loop) return;
+      ev.preventDefault();
+      stopShortcutInertia();
+      setShortcutOffset(s.offset + (Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY));
+    },
+    { passive: false },
+  );
+}
+
+// The one right-click menu, shared by the speed dial and the top sites.
+// handlers: { edit?, remove } - the Edit item is hidden when there is no edit handler.
+let menuHandlers = {};
+function showMenu(ev, handlers) {
+  const menu = $("dialMenu");
+  ev.preventDefault();
+  menuHandlers = handlers;
+  menu.querySelector("[data-action=edit]").hidden = !handlers.edit;
+  menu.hidden = false;
+  menu.style.left = `${Math.min(ev.clientX, innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(ev.clientY, innerHeight - menu.offsetHeight - 8)}px`;
+  menu.querySelector("button:not([hidden])").focus();
+}
+
+function setupMenu() {
+  const menu = $("dialMenu");
+  const closeMenu = () => (menu.hidden = true);
+  menu.addEventListener("click", (ev) => {
+    const action = ev.target.closest("[data-action]")?.dataset.action;
+    closeMenu();
+    if (action) menuHandlers[action]?.();
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    if (!menu.hidden && !ev.target.closest("#dialMenu")) closeMenu();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closeMenu();
+  });
+  window.addEventListener("blur", closeMenu);
 }
 
 /* =========================================================================
@@ -1430,36 +1610,19 @@ function setupSpeedDial() {
   });
 
   // right-click a tile for Edit / Remove
-  const menu = $("dialMenu");
-  let menuIndex = -1;
-  const closeMenu = () => (menu.hidden = true);
   nav.addEventListener("contextmenu", (ev) => {
     const tile = ev.target.closest(".dial[draggable]");
     if (!tile) return;
-    ev.preventDefault();
-    menuIndex = Number(tile.dataset.index);
-    menu.hidden = false;
-    menu.style.left = `${Math.min(ev.clientX, innerWidth - menu.offsetWidth - 8)}px`;
-    menu.style.top = `${Math.min(ev.clientY, innerHeight - menu.offsetHeight - 8)}px`;
-    menu.querySelector("button").focus();
+    const index = Number(tile.dataset.index);
+    showMenu(ev, {
+      edit: () => openDialog(index),
+      remove: () => {
+        speedDial.splice(index, 1);
+        saveSpeedDial();
+        renderSpeedDial();
+      },
+    });
   });
-  menu.addEventListener("click", (ev) => {
-    const action = ev.target.closest("[data-action]")?.dataset.action;
-    closeMenu();
-    if (action === "edit") openDialog(menuIndex);
-    else if (action === "remove") {
-      speedDial.splice(menuIndex, 1);
-      saveSpeedDial();
-      renderSpeedDial();
-    }
-  });
-  document.addEventListener("pointerdown", (ev) => {
-    if (!menu.hidden && !ev.target.closest("#dialMenu")) closeMenu();
-  });
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") closeMenu();
-  });
-  window.addEventListener("blur", closeMenu);
 
   urlInput.addEventListener("input", () => urlInput.setCustomValidity(""));
   form.addEventListener("submit", (ev) => {
@@ -1644,6 +1807,7 @@ function onSettingChanged(key) {
   if (key === "name" || key === "clock24") updateClock();
   if (key === "shortcuts") renderShortcuts();
   if (key === "speedDial" || key === "speedDialPos") renderSpeedDial();
+  if (key === "speedDial") paintSpeedDialPosRow();
 }
 
 function buildTweaks() {
@@ -1759,7 +1923,14 @@ function paintSwitch(c) {
   controlEls[c.key].input.setAttribute("aria-checked", String(!!getValue(c)));
 }
 
+// the position dropdown only makes sense while the speed dial is on
+function paintSpeedDialPosRow() {
+  const el = controlEls.speedDialPos;
+  if (el) el.input.closest(".control").hidden = !settings.speedDial;
+}
+
 function syncTweaks() {
+  paintSpeedDialPosRow();
   for (const key in controlEls) {
     const { c, input } = controlEls[key];
     if (c.type === "range") paintRange(c);
@@ -1814,7 +1985,7 @@ function isTyping(el) {
 }
 
 async function boot() {
-  await Promise.all([loadSettings(), loadSpeedDial()]);
+  await Promise.all([loadSettings(), loadSpeedDial(), loadHiddenTopSites()]);
   try {
     await Promise.all([document.fonts.load('600 12px "Geist Mono"'), document.fonts.load('450 16px "Geist"')]);
   } catch {
@@ -1831,6 +2002,8 @@ async function boot() {
   syncPicker(false);
   setupComposer();
   renderShortcuts();
+  setupMenu();
+  setupShortcutScroll();
   setupSpeedDial();
   renderSpeedDial();
   updateClock();
@@ -1851,6 +2024,7 @@ async function boot() {
   window.addEventListener("resize", () => {
     resize();
     syncPopulation();
+    layoutShortcuts();
   });
 
   // taps on empty space feed or startle the animals
@@ -1894,6 +2068,11 @@ async function boot() {
           speedDial = next;
           renderSpeedDial();
         }
+      }
+      if (changes[HIDDEN_TOP_SITES_KEY]) {
+        const saved = changes[HIDDEN_TOP_SITES_KEY].newValue;
+        hiddenTopSites = Array.isArray(saved) ? saved.filter((u) => typeof u === "string").slice(0, HIDDEN_TOP_SITES_MAX) : [];
+        renderShortcuts();
       }
       if (!changes[STORAGE_KEY]) return;
       const next = changes[STORAGE_KEY].newValue;
