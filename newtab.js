@@ -486,6 +486,7 @@ const DEFAULTS = {
   name: "",
   clock24: false,
   shortcuts: true,
+  speedDial: false,
   density: 1,
   speed: 1,
   size: 1,
@@ -504,19 +505,26 @@ let settings = structuredClone(DEFAULTS);
 
 const hasChromeStorage = typeof chrome !== "undefined" && chrome.storage && chrome.storage.sync;
 
-async function loadSettings() {
-  let saved = null;
+async function readStore(key) {
   try {
-    if (hasChromeStorage) {
-      const res = await chrome.storage.sync.get(STORAGE_KEY);
-      saved = res[STORAGE_KEY] || null;
-    } else {
-      saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    }
+    if (hasChromeStorage) return (await chrome.storage.sync.get(key))[key] || null;
+    return JSON.parse(localStorage.getItem(key) || "null");
   } catch {
-    saved = null;
+    return null;
   }
-  settings = sanitizeSettings(saved);
+}
+
+function writeStore(key, value) {
+  try {
+    if (hasChromeStorage) chrome.storage.sync.set({ [key]: value });
+    else localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage is best effort */
+  }
+}
+
+async function loadSettings() {
+  settings = sanitizeSettings(await readStore(STORAGE_KEY));
 }
 
 // Stored settings can come from older versions, another device or a corrupted
@@ -552,14 +560,7 @@ function sanitizeSettings(raw) {
 let saveTimer = 0;
 function saveSettings() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      if (hasChromeStorage) chrome.storage.sync.set({ [STORAGE_KEY]: settings });
-      else localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-    } catch {
-      /* storage is best effort */
-    }
-  }, 250);
+  saveTimer = setTimeout(() => writeStore(STORAGE_KEY, settings), 250);
 }
 
 /* =========================================================================
@@ -1220,6 +1221,12 @@ const FILE_LIKE_TLDS = new Set([
   "ppt", "pptx", "png", "jpg", "jpeg", "gif", "svg", "webp", "mp3", "mp4", "mov", "wav", "zip", "tar", "gz",
 ]);
 
+function toUrl(text) {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return text;
+  const local = /^(localhost|127\.|\d{1,3}(\.\d{1,3}){3})/i.test(text);
+  return `${local ? "http" : "https"}://${text}`;
+}
+
 function setupComposer() {
   const form = $("composer");
   const input = $("query");
@@ -1232,8 +1239,7 @@ function setupComposer() {
     const text = input.value.trim();
     if (!text) return;
     if (looksLikeUrl(text)) {
-      const local = /^(localhost|127\.|\d{1,3}(\.\d{1,3}){3})/i.test(text);
-      window.location.href = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `${local ? "http" : "https"}://${text}`;
+      window.location.href = toUrl(text);
     } else if (typeof chrome !== "undefined" && chrome.search && chrome.search.query) {
       chrome.search.query({ text, disposition: "CURRENT_TAB" });
     } else {
@@ -1289,6 +1295,192 @@ function renderShortcuts() {
       nav.append(a);
     }
   });
+}
+
+/* =========================================================================
+   Speed dial: sites the user adds by hand (kept apart from the Tweaks settings,
+   so turning the feature off, or Reset, never deletes them)
+   ========================================================================= */
+
+const SPEED_DIAL_KEY = "asciiNewtab.speedDial.v1";
+const SPEED_DIAL_MAX = 12; // chrome.storage.sync allows 8 KB per item
+let speedDial = [];
+let dialEditing = -1; // index being edited, or -1 when adding
+
+// Returns a clean { name, url } or null; the only place a speed dial entry is validated.
+function cleanSite(raw) {
+  if (!raw || typeof raw.url !== "string") return null;
+  let u;
+  try {
+    u = new URL(toUrl(raw.url.trim()));
+  } catch {
+    return null;
+  }
+  if ((u.protocol !== "http:" && u.protocol !== "https:") || u.href.length > 300) return null;
+  const name = (typeof raw.name === "string" ? raw.name.trim() : "").slice(0, 24);
+  return { name: name || u.hostname.replace(/^www\./, ""), url: u.href };
+}
+
+async function loadSpeedDial() {
+  const saved = await readStore(SPEED_DIAL_KEY);
+  speedDial = (Array.isArray(saved) ? saved : []).map(cleanSite).filter(Boolean).slice(0, SPEED_DIAL_MAX);
+}
+
+function saveSpeedDial() {
+  writeStore(SPEED_DIAL_KEY, speedDial);
+}
+
+const SVG_EDIT = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" /></svg>';
+const SVG_CLOSE = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>';
+const SVG_PLUS = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>';
+
+function dialTile(site, index) {
+  const tile = document.createElement("div");
+  tile.className = "dial";
+  tile.draggable = true;
+  tile.dataset.index = index;
+
+  const a = document.createElement("a");
+  a.className = "dial-link";
+  a.href = site.url;
+  a.title = site.url;
+  a.draggable = false;
+  const icon = document.createElement("span");
+  icon.className = "dial-icon";
+  const showLetter = () => (icon.textContent = (site.name[0] || "?").toUpperCase());
+  const src = faviconUrl(site.url);
+  if (src) {
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = "";
+    img.draggable = false;
+    img.addEventListener("error", () => {
+      img.remove();
+      showLetter();
+    });
+    icon.append(img);
+  } else {
+    showLetter();
+  }
+  const name = document.createElement("span");
+  name.className = "dial-name";
+  name.textContent = site.name;
+  a.append(icon, name);
+
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "dial-btn edit";
+  edit.dataset.action = "edit";
+  edit.setAttribute("aria-label", `Edit ${site.name}`);
+  edit.innerHTML = SVG_EDIT;
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "dial-btn remove";
+  remove.dataset.action = "remove";
+  remove.setAttribute("aria-label", `Remove ${site.name}`);
+  remove.innerHTML = SVG_CLOSE;
+
+  tile.append(a, edit, remove);
+  return tile;
+}
+
+function renderSpeedDial() {
+  const nav = $("speedDial");
+  nav.hidden = !settings.speedDial;
+  if (!settings.speedDial) return;
+  nav.replaceChildren(...speedDial.map(dialTile));
+  if (speedDial.length < SPEED_DIAL_MAX) {
+    const add = document.createElement("div");
+    add.className = "dial";
+    add.innerHTML = `<button type="button" class="dial-link" data-action="add"><span class="dial-icon">${SVG_PLUS}</span><span class="dial-name">Add site</span></button>`;
+    nav.append(add);
+  }
+}
+
+function setupSpeedDial() {
+  const nav = $("speedDial");
+  const dialog = $("dialDialog");
+  const form = $("dialForm");
+  const nameInput = $("dialName");
+  const urlInput = $("dialUrl");
+
+  function openDialog(index) {
+    dialEditing = index;
+    $("dialTitle").textContent = index < 0 ? "Add site" : "Edit site";
+    nameInput.value = index < 0 ? "" : speedDial[index].name;
+    urlInput.value = index < 0 ? "" : speedDial[index].url;
+    urlInput.setCustomValidity("");
+    dialog.showModal();
+    (index < 0 ? urlInput : nameInput).select();
+  }
+
+  nav.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-action]");
+    if (!btn) return;
+    const tile = btn.closest(".dial");
+    const index = Number(tile.dataset.index);
+    if (btn.dataset.action === "add") openDialog(-1);
+    else if (btn.dataset.action === "edit") openDialog(index);
+    else {
+      speedDial.splice(index, 1);
+      saveSpeedDial();
+      renderSpeedDial();
+    }
+  });
+
+  urlInput.addEventListener("input", () => urlInput.setCustomValidity(""));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const site = cleanSite({ name: nameInput.value, url: urlInput.value });
+    if (!site) {
+      urlInput.setCustomValidity("Enter a valid web address");
+      urlInput.reportValidity();
+      return;
+    }
+    if (dialEditing < 0) speedDial.push(site);
+    else speedDial[dialEditing] = site;
+    saveSpeedDial();
+    renderSpeedDial();
+    dialog.close();
+  });
+  $("dialCancel").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (ev) => {
+    if (ev.target === dialog) dialog.close(); // click on the backdrop
+  });
+
+  // drag a tile onto another to move it to that spot
+  let dragFrom = -1;
+  const clearOver = () => nav.querySelectorAll(".over, .dragging").forEach((el) => el.classList.remove("over", "dragging"));
+  nav.addEventListener("dragstart", (ev) => {
+    const tile = ev.target.closest(".dial");
+    if (!tile) return;
+    dragFrom = Number(tile.dataset.index);
+    ev.dataTransfer.effectAllowed = "move";
+    tile.classList.add("dragging");
+  });
+  nav.addEventListener("dragover", (ev) => {
+    const tile = ev.target.closest(".dial[draggable]");
+    if (dragFrom < 0 || !tile) return;
+    ev.preventDefault();
+    nav.querySelectorAll(".over").forEach((el) => el.classList.remove("over"));
+    tile.classList.add("over");
+  });
+  nav.addEventListener("drop", (ev) => {
+    const tile = ev.target.closest(".dial[draggable]");
+    if (dragFrom < 0 || !tile) return;
+    ev.preventDefault();
+    const to = Number(tile.dataset.index);
+    if (to !== dragFrom) {
+      speedDial.splice(to, 0, speedDial.splice(dragFrom, 1)[0]);
+      saveSpeedDial();
+      renderSpeedDial();
+    }
+  });
+  nav.addEventListener("dragend", () => {
+    dragFrom = -1;
+    clearOver();
+  });
+  return dialog;
 }
 
 /* =========================================================================
@@ -1364,6 +1556,7 @@ const CONTROLS = [
   { key: "name", label: "Your name", type: "text", placeholder: "Shown in the greeting" },
   { key: "clock24", label: "24-hour clock", type: "switch" },
   { key: "shortcuts", label: "Show top sites", type: "switch" },
+  { key: "speedDial", label: "Show speed dial", type: "switch" },
   { section: "New tab" },
   { key: "random", label: "Random animal each new tab", type: "switch" },
   { section: "Interaction" },
@@ -1403,6 +1596,7 @@ function onSettingChanged(key) {
   }
   if (key === "name" || key === "clock24") updateClock();
   if (key === "shortcuts") renderShortcuts();
+  if (key === "speedDial") renderSpeedDial();
 }
 
 function buildTweaks() {
@@ -1486,10 +1680,11 @@ function buildTweaks() {
     syncPopulation();
     updateClock();
     renderShortcuts();
+    renderSpeedDial();
     syncTweaks();
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && !panel.hidden) setOpen(false);
+    if (ev.key === "Escape" && !panel.hidden && !$("dialDialog").open) setOpen(false);
   });
 }
 
@@ -1560,7 +1755,7 @@ function isTyping(el) {
 }
 
 async function boot() {
-  await loadSettings();
+  await Promise.all([loadSettings(), loadSpeedDial()]);
   try {
     await Promise.all([document.fonts.load('600 12px "Geist Mono"'), document.fonts.load('450 16px "Geist"')]);
   } catch {
@@ -1577,6 +1772,8 @@ async function boot() {
   syncPicker(false);
   setupComposer();
   renderShortcuts();
+  setupSpeedDial();
+  renderSpeedDial();
   updateClock();
   let clockTimer = setInterval(updateClock, 1000);
   showHint();
@@ -1630,7 +1827,16 @@ async function boot() {
   if (hasChromeStorage) {
     // keep multiple open new tabs in step
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== "sync" || !changes[STORAGE_KEY]) return;
+      if (area !== "sync") return;
+      if (changes[SPEED_DIAL_KEY]) {
+        const saved = changes[SPEED_DIAL_KEY].newValue;
+        const next = (Array.isArray(saved) ? saved : []).map(cleanSite).filter(Boolean).slice(0, SPEED_DIAL_MAX);
+        if (JSON.stringify(next) !== JSON.stringify(speedDial)) {
+          speedDial = next;
+          renderSpeedDial();
+        }
+      }
+      if (!changes[STORAGE_KEY]) return;
       const next = changes[STORAGE_KEY].newValue;
       if (!next || JSON.stringify(next) === JSON.stringify(settings)) return;
       const prevAnimal = settings.animal;
@@ -1642,6 +1848,7 @@ async function boot() {
       syncPicker();
       updateClock();
       renderShortcuts();
+      renderSpeedDial();
     });
   }
 

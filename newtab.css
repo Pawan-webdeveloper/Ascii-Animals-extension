@@ -362,6 +362,220 @@ button {
   border-color: transparent;
 }
 
+/* ---------- Speed dial ---------- */
+
+.speed-dial {
+  pointer-events: auto;
+  width: min(720px, calc(100vw - 32px));
+  /* zero height + relative offset: hangs below the search bar without moving anything else */
+  height: 0;
+  position: relative;
+  top: 40px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 8px;
+}
+
+.speed-dial[hidden] {
+  display: none;
+}
+
+.dial {
+  position: relative;
+  width: 84px;
+}
+
+.dial-link {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: rgba(238, 241, 247, 0.82);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.dial-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--glass-bg);
+  backdrop-filter: blur(8px) saturate(1.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 6px 18px -8px rgba(0, 0, 0, 0.7);
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--muted);
+  transition:
+    border-color 140ms ease,
+    background 140ms ease;
+}
+
+.dial-icon img {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+}
+
+.dial-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9);
+}
+
+.dial-link:hover,
+.dial-link:focus-visible {
+  color: var(--text);
+}
+
+.dial-link:hover .dial-icon {
+  border-color: var(--line-strong);
+  background: rgba(30, 34, 46, 0.6);
+}
+
+.dial-link:focus-visible {
+  outline: 2px solid rgba(120, 170, 255, 0.7);
+  outline-offset: 1px;
+}
+
+.dial-btn {
+  position: absolute;
+  top: 0;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: rgba(10, 12, 17, 0.85);
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.dial-btn.remove {
+  right: 8px;
+}
+
+.dial-btn.edit {
+  right: 31px;
+}
+
+.dial:hover .dial-btn,
+.dial:focus-within .dial-btn {
+  opacity: 1;
+}
+
+.dial-btn:hover {
+  color: var(--text);
+}
+
+.dial-btn:focus-visible {
+  outline: 2px solid rgba(120, 170, 255, 0.7);
+  outline-offset: 1px;
+}
+
+.dial.dragging {
+  opacity: 0.4;
+}
+
+.dial.over .dial-icon {
+  border-color: var(--accent);
+}
+
+.dial-dialog {
+  position: fixed; /* .glass sets relative, which would break the dialog's centring */
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  padding: 0;
+  border-radius: 18px;
+  color: var(--text);
+  --glass-bg: rgba(14, 16, 23, 0.78);
+  --blur: 14px;
+}
+
+.dial-dialog::backdrop {
+  background: rgba(5, 7, 11, 0.45);
+}
+
+.dial-dialog form {
+  padding: 16px;
+}
+
+.dial-title {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.dial-field {
+  display: block;
+  margin-top: 12px;
+}
+
+.dial-field span {
+  display: block;
+  margin-bottom: 6px;
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.dial-field input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+  outline: 0;
+  font-size: 13px;
+}
+
+.dial-field input:focus {
+  border-color: rgba(120, 170, 255, 0.55);
+}
+
+.dial-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 16px;
+}
+
+.dial-actions .pill {
+  height: 28px;
+  padding: 0 14px;
+}
+
+.pill.primary {
+  background: var(--text);
+  border-color: transparent;
+  color: #0b0d12;
+}
+
+.pill.primary:hover {
+  background: #fff;
+  color: #0b0d12;
+}
+
 /* ---------- Hint ---------- */
 
 .hint {

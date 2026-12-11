@@ -57,6 +57,8 @@
           </button>
         </div>
       </form>
+
+      <nav class="speed-dial" id="speedDial" aria-label="Speed dial" hidden></nav>
     </main>
 
     <p class="hint" id="hint" aria-live="polite"></p>
@@ -73,6 +75,24 @@
       </div>
       <div class="tweaks-body" id="tweaksBody"></div>
     </aside>
+
+    <dialog class="dial-dialog glass" id="dialDialog" aria-labelledby="dialTitle">
+      <form id="dialForm" autocomplete="off">
+        <h2 class="dial-title" id="dialTitle">Add site</h2>
+        <label class="dial-field">
+          <span>Name</span>
+          <input id="dialName" type="text" maxlength="24" placeholder="Optional, defaults to the site" spellcheck="false" />
+        </label>
+        <label class="dial-field">
+          <span>Link</span>
+          <input id="dialUrl" type="text" maxlength="250" placeholder="example.com" spellcheck="false" required />
+        </label>
+        <div class="dial-actions">
+          <button type="button" class="pill" id="dialCancel">Cancel</button>
+          <button type="submit" class="pill primary">Save</button>
+        </div>
+      </form>
+    </dialog>
 
     <script src="newtab.js"></script>
   </body>
